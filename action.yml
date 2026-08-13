@@ -1,0 +1,114 @@
+name: "Secchi Package Intelligence"
+description: "Generate a Secchi Markdown package report and publish it as a pull request comment"
+author: "Kannan Kalidasan"
+
+branding:
+  icon: "search"
+  color: "blue"
+
+inputs:
+  package:
+    description: "Package name or registry:name, for example duckdb or pypi:duckdb"
+    required: false
+  registry:
+    description: "Optional registry: pypi, npm, crates.io, homebrew, go, or cran"
+    required: false
+  project:
+    description: "Project name from secchi.toml"
+    required: false
+  config:
+    description: "Path to secchi.toml"
+    required: false
+    default: "secchi.toml"
+  secchi-spec:
+    description: "Package spec passed to uvx --from, for example secchi or git+https://github.com/kannandreams/secchi"
+    required: false
+    default: "secchi"
+  no-cache:
+    description: "Bypass package, registry, GitHub, and advisory caches"
+    required: false
+    default: "false"
+  security-no-cache:
+    description: "Bypass only the OSV advisory cache"
+    required: false
+    default: "false"
+  comment:
+    description: "Create or update a pull request comment with the Markdown report"
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to create or update the pull request comment"
+    required: false
+
+outputs:
+  report-path:
+    description: "Path to the generated Markdown report"
+    value: ${{ steps.secchi.outputs.report-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@v6
+
+    - name: Generate Secchi Markdown report
+      id: secchi
+      shell: bash
+      env:
+        INPUT_PACKAGE: ${{ inputs.package }}
+        INPUT_REGISTRY: ${{ inputs.registry }}
+        INPUT_PROJECT: ${{ inputs.project }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_SECCHI_SPEC: ${{ inputs['secchi-spec'] }}
+        INPUT_NO_CACHE: ${{ inputs['no-cache'] }}
+        INPUT_SECURITY_NO_CACHE: ${{ inputs['security-no-cache'] }}
+      run: ${{ github.action_path }}/scripts/run-secchi.sh
+
+    - name: Add report to job summary
+      shell: bash
+      env:
+        REPORT_PATH: ${{ steps.secchi.outputs.report-path }}
+      run: |
+        {
+          echo "## Secchi package intelligence"
+          echo
+          cat "$REPORT_PATH"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upsert pull request comment
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' }}
+      uses: actions/github-script@v8
+      continue-on-error: true
+      env:
+        REPORT_PATH: ${{ steps.secchi.outputs.report-path }}
+      with:
+        github-token: ${{ inputs['github-token'] || github.token }}
+        script: |
+          const fs = require("fs");
+          const marker = "<!-- secchi-action-report -->";
+          const report = fs.readFileSync(process.env.REPORT_PATH, "utf8");
+          const body = `${marker}\n## Secchi package intelligence\n\n${report}`;
+          const { owner, repo } = context.repo;
+          const issue_number = context.payload.pull_request.number;
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number,
+            per_page: 100,
+          });
+          const existing = comments.find((comment) => comment.body?.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+          }
