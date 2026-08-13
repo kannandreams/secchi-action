@@ -1,0 +1,23 @@
+name: Test action
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  package-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Run local Secchi action
+        uses: ./
+        with:
+          package: pypi:duckdb
+          comment: "false"
